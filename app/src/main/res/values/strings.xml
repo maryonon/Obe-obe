@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Absensi Sukawangi</string>
+    <string name="village_title">Pemerintah Desa Sukawangi</string>
+    <string name="village_subtitle">Kec. Sukawangi, Kab. Bekasi</string>
+    <string name="auth_headline">Absensi Perangkat Desa</string>
+    <string name="auth_description">Masuk dengan akun Google untuk mencatat kehadiran harian, foto selfie, validasi GPS kantor desa, dan rekapitulasi bulanan secara aman.</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="sign_out">Keluar Akun</string>
+    <string name="tab_absen">Absen</string>
+    <string name="tab_log">Log Harian</string>
+    <string name="tab_rekap">Rekap</string>
+    <string name="tab_perangkat">Perangkat</string>
+    <string name="save_attendance">Simpan Absensi</string>
+    <string name="take_selfie">Ambil Foto Selfie</string>
+    <string name="retake_selfie">Ulangi Foto</string>
+    <string name="refresh_gps">Perbarui GPS</string>
+    <string name="office_settings">Pengaturan Kantor</string>
+    <string name="export_csv">Ekspor CSV</string>
+    <string name="empty_log_title">Belum ada catatan absensi</string>
+    <string name="empty_log_desc">Baris log harian dimulai kosong. Catat kehadiran pertama dari tab Absen.</string>
+    <string name="cd_hero_banner">Ilustrasi Balai Desa Sukawangi</string>
+    <string name="cd_empty_log">Ilustrasi log absensi kosong</string>
+    <string name="cd_selfie_preview">Pratinjau foto selfie absensi</string>
+    <string name="admin_panel">Panel Admin</string>
+    <string name="admin_badge">Admin</string>
+</resources>

@@ -1,0 +1,102 @@
+{
+  "entities": {
+    "AttendanceLog": {
+      "title": "AttendanceLog",
+      "description": "Log absensi harian perangkat Desa Sukawangi lengkap dengan foto selfie terkompresi dan validasi GPS.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID pemilik akun Google yang mencatat absensi." },
+        "tanggal": { "type": "string", "description": "Tanggal absensi berformat yyyy-MM-dd." },
+        "jam": { "type": "string", "description": "Jam absensi berformat HH:mm:ss." },
+        "bulanTahun": { "type": "string", "description": "Kunci bulan rekapitulasi berformat yyyy-MM." },
+        "staffId": { "type": "string", "description": "ID unik referensi ke daftar perangkat desa." },
+        "nik": { "type": "string", "description": "NIK perangkat desa." },
+        "nama": { "type": "string", "description": "Nama lengkap perangkat desa." },
+        "jabatan": { "type": "string", "description": "Jabatan perangkat desa." },
+        "divisi": { "type": "string", "description": "Unit atau kewilayahan perangkat desa." },
+        "statusKehadiran": {
+          "type": "string",
+          "enum": ["Masuk", "Pulang", "Izin", "Sakit", "Dinas Luar"],
+          "description": "Status kehadiran sesuai konfigurasi AppSheet."
+        },
+        "fotoSelfieBase64": { "type": "string", "description": "Thumbnail foto selfie JPEG terkompresi dalam format Base64 (maks 150000 karakter)." },
+        "lokasiGps": { "type": "string", "description": "Koordinat GPS berformat latitude, longitude." },
+        "latitude": { "type": "number", "description": "Nilai latitude lokasi absensi." },
+        "longitude": { "type": "number", "description": "Nilai longitude lokasi absensi." },
+        "jarakMeter": { "type": "number", "description": "Jarak ke titik Kantor Desa Sukawangi dalam meter." },
+        "dalamRadius": { "type": "boolean", "description": "Apakah lokasi berada di dalam radius kantor desa." },
+        "catatan": { "type": "string", "description": "Catatan tambahan untuk izin, sakit, atau dinas luar." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp saat catatan dibuat (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp saat catatan diperbarui (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "userId", "tanggal", "jam", "bulanTahun", "staffId", "nik",
+        "nama", "jabatan", "divisi", "statusKehadiran", "fotoSelfieBase64",
+        "lokasiGps", "latitude", "longitude", "jarakMeter", "dalamRadius",
+        "catatan", "createdAt", "updatedAt"
+      ]
+    },
+    "OfficeConfig": {
+      "title": "OfficeConfig",
+      "description": "Pengaturan titik koordinat dan radius GPS Kantor Desa Sukawangi.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID pemilik konfigurasi." },
+        "officeName": { "type": "string", "description": "Nama lokasi kantor desa." },
+        "officeLat": { "type": "number", "description": "Latitude kantor desa." },
+        "officeLng": { "type": "number", "description": "Longitude kantor desa." },
+        "radiusMeters": { "type": "number", "description": "Radius maksimum validasi absensi dalam meter." },
+        "strictGpsForLeave": { "type": "boolean", "description": "Apakah Izin/Sakit wajib berada di dalam radius kantor." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembaruan konfigurasi." }
+      },
+      "required": ["userId", "officeName", "officeLat", "officeLng", "radiusMeters", "strictGpsForLeave", "updatedAt"]
+    },
+    "CustomStaff": {
+      "title": "CustomStaff",
+      "description": "Data perangkat desa tambahan yang ditambahkan operator atau admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID operator pemilik data." },
+        "nik": { "type": "string", "description": "NIK perangkat desa." },
+        "nama": { "type": "string", "description": "Nama lengkap perangkat desa." },
+        "jabatan": { "type": "string", "description": "Jabatan perangkat desa." },
+        "divisi": { "type": "string", "description": "Unit atau kewilayahan." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembuatan data." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembaruan data." }
+      },
+      "required": ["userId", "nik", "nama", "jabatan", "divisi", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Daftar administrator aplikasi Absensi Desa Sukawangi.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID milik admin." },
+        "email": { "type": "string", "description": "Alamat email Google milik admin." },
+        "nama": { "type": "string", "description": "Nama lengkap admin." },
+        "jabatan": { "type": "string", "description": "Jabatan admin di pemerintahan desa." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp saat ditambahkan." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembaruan terakhir." }
+      },
+      "required": ["uid", "email", "nama", "jabatan", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/attendanceLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AttendanceLog" },
+      "description": "Log absensi harian milik akun operator yang sedang masuk (dapat dikelola oleh pemilik atau admin)."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/OfficeConfig" },
+      "description": "Pengaturan koordinat GPS dan radius Kantor Desa Sukawangi."
+    },
+    "/users/{userId}/customStaff/{staffId}": {
+      "schema": { "$ref": "#/entities/CustomStaff" },
+      "description": "Perangkat desa tambahan di luar daftar bawaan."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Daftar admin terdaftar (selain super admin bootstrap maryono.skw@gmail.com)."
+    }
+  }
+}

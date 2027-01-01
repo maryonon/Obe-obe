@@ -1,0 +1,6 @@
+{
+  "name": "Absensi Sukawangi",
+  "description": "Aplikasi absensi harian dengan foto selfie, validasi radius GPS, daftar perangkat desa, dan rekapitulasi bulanan untuk Pemerintah Desa Sukawangi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

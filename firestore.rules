@@ -1,0 +1,202 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Bootstrapped Super Admin strictly guarded by email_verified == true
+    function isBootstrapAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == 'maryono.skw@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAttendanceLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.tanggal is string && data.tanggal.size() == 10 && data.tanggal.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.jam is string && data.jam.size() == 8 && data.jam.matches('^\\d{2}:\\d{2}:\\d{2}$') &&
+        data.bulanTahun is string && data.bulanTahun.size() == 7 && data.bulanTahun.matches('^\\d{4}-\\d{2}$') &&
+        data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 64 &&
+        data.nik is string && data.nik.size() <= 32 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.jabatan is string && data.jabatan.size() >= 1 && data.jabatan.size() <= 120 &&
+        data.divisi is string && data.divisi.size() >= 1 && data.divisi.size() <= 80 &&
+        data.statusKehadiran in ['Masuk', 'Pulang', 'Izin', 'Sakit', 'Dinas Luar'] &&
+        data.fotoSelfieBase64 is string && data.fotoSelfieBase64.size() <= 150000 &&
+        data.lokasiGps is string && data.lokasiGps.size() <= 80 &&
+        (data.latitude is number && data.latitude >= -90 && data.latitude <= 90) &&
+        (data.longitude is number && data.longitude >= -180 && data.longitude <= 180) &&
+        (data.jarakMeter is number && data.jarakMeter >= 0 && data.jarakMeter <= 25000000) &&
+        data.dalamRadius is bool &&
+        data.catatan is string && data.catatan.size() <= 300 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOfficeConfig(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.officeName is string && data.officeName.size() >= 1 && data.officeName.size() <= 100 &&
+        (data.officeLat is number && data.officeLat >= -90 && data.officeLat <= 90) &&
+        (data.officeLng is number && data.officeLng >= -180 && data.officeLng <= 180) &&
+        (data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 5000) &&
+        data.strictGpsForLeave is bool &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCustomStaff(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.nik is string && data.nik.size() <= 32 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.jabatan is string && data.jabatan.size() >= 1 && data.jabatan.size() <= 120 &&
+        data.divisi is string && data.divisi.size() >= 1 && data.divisi.size() <= 80 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminDoc(data, adminUid) {
+      return data.uid is string && data.uid == adminUid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.jabatan is string && data.jabatan.size() >= 1 && data.jabatan.size() <= 120 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /admins/{adminUid} {
+      // Users may read their own admin document to check role status without exposing other admins
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(adminUid) &&
+        incoming().keys().hasAll(['uid', 'email', 'nama', 'jabatan', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'nama', 'jabatan', 'createdAt', 'updatedAt']) &&
+        isValidAdminDoc(incoming(), adminUid);
+
+      allow update: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminDoc(incoming(), adminUid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'nama', 'jabatan', 'updatedAt']);
+
+      // Prevent admin from accidentally deleting their own admin record
+      allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    match /users/{userId}/attendanceLogs/{logId} {
+      allow list: if isOwner(userId) || isAdmin();
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(logId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(logId) &&
+        incoming().keys().hasAll([
+          'userId', 'tanggal', 'jam', 'bulanTahun', 'staffId', 'nik',
+          'nama', 'jabatan', 'divisi', 'statusKehadiran', 'fotoSelfieBase64',
+          'lokasiGps', 'latitude', 'longitude', 'jarakMeter', 'dalamRadius',
+          'catatan', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'tanggal', 'jam', 'bulanTahun', 'staffId', 'nik',
+          'nama', 'jabatan', 'divisi', 'statusKehadiran', 'fotoSelfieBase64',
+          'lokasiGps', 'latitude', 'longitude', 'jarakMeter', 'dalamRadius',
+          'catatan', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidAttendanceLog(incoming(), userId);
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+        isValidId(logId) &&
+        isValidAttendanceLog(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'statusKehadiran', 'catatan', 'fotoSelfieBase64',
+          'lokasiGps', 'latitude', 'longitude', 'jarakMeter', 'dalamRadius',
+          'updatedAt'
+        ]);
+
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(logId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow list: if isOwner(userId) || isAdmin();
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(settingId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(settingId) &&
+        incoming().keys().hasAll([
+          'userId', 'officeName', 'officeLat', 'officeLng',
+          'radiusMeters', 'strictGpsForLeave', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'officeName', 'officeLat', 'officeLng',
+          'radiusMeters', 'strictGpsForLeave', 'updatedAt'
+        ]) &&
+        isValidOfficeConfig(incoming(), userId);
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+        isValidId(settingId) &&
+        isValidOfficeConfig(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'officeName', 'officeLat', 'officeLng',
+          'radiusMeters', 'strictGpsForLeave', 'updatedAt'
+        ]);
+
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(settingId);
+    }
+
+    match /users/{userId}/customStaff/{staffId} {
+      allow list: if isOwner(userId) || isAdmin();
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(staffId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(staffId) &&
+        incoming().keys().hasAll([
+          'userId', 'nik', 'nama', 'jabatan', 'divisi', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'nik', 'nama', 'jabatan', 'divisi', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidCustomStaff(incoming(), userId);
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+        isValidId(staffId) &&
+        isValidCustomStaff(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'nik', 'nama', 'jabatan', 'divisi', 'updatedAt'
+        ]);
+
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(staffId);
+    }
+  }
+}

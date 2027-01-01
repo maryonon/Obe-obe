@@ -1,0 +1,279 @@
+name: Build Android APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Fahfile APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Verify Native Android Project Structure
+        run: |
+          echo "Memeriksa struktur proyek Android native (Absensi Sukawangi)..."
+          for required_file in \
+            "gradle/wrapper/gradle-wrapper.properties" \
+            "settings.gradle.kts" \
+            "app/build.gradle.kts" \
+            "app/src/main/AndroidManifest.xml"; do
+            if [ ! -f "$required_file" ]; then
+              echo "::error::File prasyarat Android tidak ditemukan: $required_file"
+              echo "Pastikan seluruh folder proyek (termasuk gradle/, app/, settings.gradle.kts) sudah di-push ke root repositori."
+              exit 1
+            fi
+          done
+
+          if [ ! -f "gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "::warning::gradlew atau gradle/wrapper/gradle-wrapper.jar tidak ditemukan; workflow akan mengunduh dan membuatnya otomatis sesuai gradle-wrapper.properties."
+          fi
+
+          if [ -f "app/google-services.json" ]; then
+            echo "Konfigurasi Firebase ditemukan: app/google-services.json"
+          else
+            echo "::warning::app/google-services.json tidak ditemukan. Build tetap lanjut karena missingGoogleServicesStrategy=WARN, namun Google Sign-In dan Firestore memerlukan file tersebut."
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Setup Android SDK Environment & Licenses
+        run: |
+          echo "Menyiapkan environment Android SDK..."
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Direktori Android SDK tidak ditemukan di $SDK_DIR"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          # Menyetujui lisensi Android SDK melalui sdkmanager tanpa mengarang hash lisensi.
+          mkdir -p "$SDK_DIR/licenses"
+          SDKMANAGER=""
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+            echo "Lisensi Android SDK diperiksa menggunakan $SDKMANAGER"
+
+            # Pastikan platform & build-tools sesuai compileSdk (release 37 / android-37.0) tersedia
+            NEED_INSTALL=""
+            [ -d "$SDK_DIR/platform-tools" ] || NEED_INSTALL="$NEED_INSTALL platform-tools"
+            [ -d "$SDK_DIR/platforms/android-37.0" ] || NEED_INSTALL="$NEED_INSTALL platforms;android-37.0"
+            [ -d "$SDK_DIR/build-tools/37.0.0" ] || NEED_INSTALL="$NEED_INSTALL build-tools;37.0.0"
+
+            if [ -n "$NEED_INSTALL" ]; then
+              echo "Menginstal komponen Android SDK yang dibutuhkan:$NEED_INSTALL"
+              # shellcheck disable=SC2086
+              if ! "$SDKMANAGER" --install $NEED_INSTALL; then
+                echo "::warning::Instalasi langsung gagal untuk:$NEED_INSTALL. Memeriksa paket API 37 yang tersedia..."
+                "$SDKMANAGER" --list 2>/dev/null | grep -E 'platforms;android-37|build-tools;37' || true
+              fi
+            else
+              echo "Komponen Android SDK (platform-tools, android-37.0, build-tools 37.0.0) sudah tersedia."
+            fi
+          else
+            echo "::warning::sdkmanager tidak ditemukan; mengandalkan komponen dan lisensi SDK bawaan runner."
+          fi
+
+      - name: Prepare .env and Debug Keystore
+        run: |
+          echo "Memeriksa file konfigurasi build (.env & debug.keystore)..."
+
+          # Diperlukan oleh Secrets Gradle Plugin (propertiesFileName=.env, defaultPropertiesFileName=.env.example)
+          if [ ! -f ".env" ]; then
+            if [ -f ".env.example" ]; then
+              cp .env.example .env
+              echo "File .env dibuat dari .env.example"
+            else
+              touch .env
+              echo "File .env kosong dibuat"
+            fi
+          fi
+
+          # Diperlukan oleh signingConfigs.debugConfig di app/build.gradle.kts
+          if [ ! -f "debug.keystore" ]; then
+            if [ -f "debug.keystore.base64" ]; then
+              tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > debug.keystore
+              if ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+                echo "::error::debug.keystore hasil decode dari debug.keystore.base64 tidak valid atau password/alias tidak cocok."
+                exit 1
+              fi
+              echo "debug.keystore berhasil direkonstruksi dan diverifikasi dari debug.keystore.base64"
+            else
+              echo "debug.keystore.base64 tidak ditemukan, membuat debug.keystore sementara dengan keytool..."
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "debug.keystore sementara berhasil dibuat"
+            fi
+          fi
+
+      - name: Ensure & Make Gradlew Executable
+        run: |
+          if [ ! -f "./gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            DIST_URL=$(grep -E '^distributionUrl=' gradle/wrapper/gradle-wrapper.properties | cut -d'=' -f2- | sed 's/\\:/:/g' | tr -d '\r')
+            GRADLE_VER=$(echo "$DIST_URL" | sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*/\1/p')
+            GRADLE_VER="${GRADLE_VER:-9.3.1}"
+            DOWNLOAD_URL="${DIST_URL:-https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip}"
+
+            echo "gradlew tidak lengkap; mengunduh Gradle ${GRADLE_VER} resmi untuk membuat Gradle Wrapper..."
+            TMP_GRADLE_DIR="/tmp/gradle-bootstrap"
+            rm -rf "$TMP_GRADLE_DIR"
+            mkdir -p "$TMP_GRADLE_DIR"
+            curl -fsSL "$DOWNLOAD_URL" -o "$TMP_GRADLE_DIR/gradle.zip"
+            unzip -q "$TMP_GRADLE_DIR/gradle.zip" -d "$TMP_GRADLE_DIR"
+            GRADLE_BIN=$(find "$TMP_GRADLE_DIR" -maxdepth 3 -type f -path "*/bin/gradle" | head -n 1)
+            if [ -z "$GRADLE_BIN" ]; then
+              echo "::error::Binary gradle tidak ditemukan setelah ekstraksi dari $DOWNLOAD_URL"
+              exit 1
+            fi
+            chmod +x "$GRADLE_BIN"
+            "$GRADLE_BIN" wrapper --gradle-version "$GRADLE_VER" --no-daemon --no-configuration-cache
+            rm -rf "$TMP_GRADLE_DIR"
+            echo "Gradle Wrapper versi ${GRADLE_VER} berhasil dibuat."
+          fi
+
+          if [ -f "./gradlew" ]; then
+            sed -i 's/\r$//' ./gradlew
+            chmod +x ./gradlew
+            echo "Izin eksekusi diberikan pada ./gradlew"
+          else
+            echo "::error::File gradlew gagal disiapkan."
+            exit 1
+          fi
+
+      - name: Build Debug APK with Gradle
+        run: |
+          echo "Memulai proses kompilasi APK Absensi Sukawangi (:app:assembleDebug)..."
+          set -o pipefail
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 \
+            -Pandroid.builder.sdkDownload=true 2>&1 | tee /tmp/gradle-build.log
+
+      - name: Collect APK Files
+        run: |
+          echo "Mengumpulkan file APK hasil build..."
+          rm -rf build-apks
+          mkdir -p build-apks
+
+          SEARCH_DIR="app/build/outputs/apk/debug"
+          if [ ! -d "$SEARCH_DIR" ]; then
+            SEARCH_DIR="app/build/outputs/apk"
+          fi
+
+          if [ ! -d "$SEARCH_DIR" ]; then
+            echo "::error::Direktori output APK tidak ditemukan di app/build/outputs/apk"
+            exit 1
+          fi
+
+          while IFS= read -r apk_path; do
+            base_name="$(basename "$apk_path")"
+            target_path="build-apks/$base_name"
+            if [ -e "$target_path" ]; then
+              parent_name="$(basename "$(dirname "$apk_path")")"
+              target_path="build-apks/${parent_name}-${base_name}"
+            fi
+            cp -v "$apk_path" "$target_path"
+          done < <(find "$SEARCH_DIR" -type f -name "*.apk" | sort)
+
+          APK_COUNT=$(find build-apks -maxdepth 1 -type f -name "*.apk" | wc -l | tr -d ' ')
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::Tidak ada file APK yang ditemukan setelah :app:assembleDebug!"
+            exit 1
+          fi
+
+          echo "Ditemukan $APK_COUNT file APK:"
+          ls -lh build-apks/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fahfile-debug-apk
+          path: build-apks/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Print Build Diagnostics on Failure
+        if: failure()
+        run: |
+          echo "=============================================="
+          echo "BUILD GAGAL - DETAIL DIAGNOSTIK (AMAN)"
+          echo "=============================================="
+          echo "Versi Java:"
+          java -version || true
+          echo "----------------------------------------------"
+          echo "Memori & Disk Runner:"
+          free -h || true
+          df -h / || true
+          echo "----------------------------------------------"
+          echo "Environment Android SDK:"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<tidak diset>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<tidak diset>}"
+          echo "Installed platforms:"
+          ls -1 "$SDK_DIR/platforms" 2>/dev/null || echo "<tidak ada>"
+          echo "Installed build-tools:"
+          ls -1 "$SDK_DIR/build-tools" 2>/dev/null || echo "<tidak ada>"
+          echo "----------------------------------------------"
+          echo "Versi Gradle:"
+          if [ -f "./gradlew" ]; then
+            ./gradlew --version || true
+          fi
+          echo "----------------------------------------------"
+          echo "Keberadaan File Konfigurasi (tanpa isi rahasia):"
+          for f in gradlew gradlew.bat gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties settings.gradle.kts app/build.gradle.kts app/google-services.json debug.keystore debug.keystore.base64 .env .env.example; do
+            if [ -f "$f" ]; then
+              echo "[ADA] $f"
+            else
+              echo "[TIDAK ADA] $f"
+            fi
+          done
+          echo "----------------------------------------------"
+          echo "Daftar Root Direktori:"
+          ls -la || true
+          echo "----------------------------------------------"
+          echo "Daftar Direktori gradle/wrapper/:"
+          ls -la gradle/wrapper/ || true
+          echo "----------------------------------------------"
+          echo "Ringkasan Error Gradle (jika ada):"
+          if [ -f /tmp/gradle-build.log ]; then
+            grep -nE 'FAILURE:|What went wrong:|Caused by:|Execution failed for task|Could not resolve|OutOfMemoryError|Unresolved reference' /tmp/gradle-build.log | tail -n 30 || true
+            echo "--- 40 baris terakhir log Gradle ---"
+            tail -n 40 /tmp/gradle-build.log || true
+          fi
+          echo "----------------------------------------------"
+          echo "Daftar Direktori app/:"
+          ls -la app/ || true
+          echo "=============================================="
